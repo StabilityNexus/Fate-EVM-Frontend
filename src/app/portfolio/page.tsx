@@ -864,7 +864,7 @@ const HistoricalInvestmentsTable: React.FC<{
             <div
               key={pool.id}
               className="group relative overflow-hidden border border-neutral-200 dark:border-neutral-600 rounded-lg p-4 dark:bg-gradient-to-r dark:from-neutral-700/20 dark:to-neutral-800/20 backdrop-blur-sm cursor-pointer transition-all duration-300 hover:shadow-lg hover:border-yellow-300/50 dark:hover:border-yellow-500/30 hover:scale-[1.01]"
-              onClick={() => window.open(poolHref(pool.id, pool.chainId), '_blank')}
+              onClick={() => window.open(poolHref(pool.id, pool.chainId), '_blank', 'noopener,noreferrer')}
             >
               {/* Animated background gradient */}
               <div className="absolute inset-0 bg-gradient-to-r from-transparent via-yellow-500/5 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-500" />

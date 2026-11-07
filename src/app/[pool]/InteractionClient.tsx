@@ -10,7 +10,8 @@ import {
   useWaitForTransactionReceipt,
   useBalance,
   usePublicClient,
-  useSignTypedData
+  useSignTypedData,
+  useConfig
 } from 'wagmi';
 import { formatUnits, parseUnits, type Address, createPublicClient, isAddress, BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError } from 'viem';
 import { PredictionPoolABI } from '@/utils/abi/PredictionPool';
@@ -30,7 +31,7 @@ import { Input } from '@/components/ui/input';
 import { Loading } from '@/components/ui/loading';
 import { formatNumber, formatNumberDown } from '@/utils/format';
 import { validateTransactionInput } from '@/lib/validation';
-import { withErrorHandling, createTransactionError, getShortErrorMessage } from '@/lib/errorHandler';
+import { withErrorHandling, createTransactionError, getShortErrorMessage, isChainMismatchError } from '@/lib/errorHandler';
 import { estimateBuy, DENOMINATOR, type BuyQuoteFailure } from '@/lib/estimateBuy';
 import { estimateSell, type SellQuoteFailure } from '@/lib/estimateSell';
 import { applySlippage, isSlippageError, SLIPPAGE_LABEL, SLIPPAGE_MESSAGE } from '@/lib/slippage';
@@ -48,6 +49,7 @@ import { getScanTransport, getScanChunkSize } from "@/utils/rpcTransport";
 import { scanLogsChunked, getAbiEvent } from "@/lib/scanLogs";
 import { isWrongNetwork, networkChoices, poolPageView, resolvePoolChainId } from "@/utils/poolRoute";
 import { config } from "@/utils/wagmiConfig";
+import { getConnectorClient } from "wagmi/actions";
 
 // Coin reverts pass through the helper unchanged, so viem needs the coin's errors to name them.
 const NATIVE_HELPER_CALL_ABI = [
@@ -386,11 +388,13 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
   // wagmi sends a write to whatever chain the wallet is on, so trades are blocked off the pool's chain.
   const wrongNetwork = isWrongNetwork(walletChainId, poolData.chainId);
   const poolChainName = getChainConfig(poolData.chainId)?.chain.name ?? 'the pool network';
+  const switchToTrade = `Switch to ${poolChainName} to trade`;
   const { writeContractAsync, data: hash, isPending: isTransactionPending } = useWriteContract();
   const { isLoading: isConfirming, isSuccess: isConfirmed, isError: isReceiptError, error: receiptError } = useWaitForTransactionReceipt({ hash, chainId: poolData.chainId });
   const isTransacting = isTransactionPending || isConfirming;
   const publicClient = usePublicClient({ chainId: poolData.chainId });
   const { signTypedDataAsync } = useSignTypedData();
+  const wagmiConfig = useConfig();
 
   const wrappedNative = WrappedNatives[poolData.chainId];
   const nativeHelper = NativeHelpers[poolData.chainId];
@@ -629,7 +633,7 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
           toast.info('Transaction cancelled in wallet.');
         }
       } else {
-        const message = isSlippageError(err) ? SLIPPAGE_MESSAGE : getShortErrorMessage(err, "Failed to buy tokens");
+        const message = isChainMismatchError(err) ? switchToTrade : isSlippageError(err) ? SLIPPAGE_MESSAGE : getShortErrorMessage(err, "Failed to buy tokens");
         if (currentToastId !== null) {
           toast.error(message, { id: currentToastId });
         } else {
@@ -638,7 +642,7 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
       }
       pendingTransactionToastIdRef.current = null;
     }
-  }, [tokenAddress, address, writeContractAsync, baseDecimals, quoteBuy, useNative, nativeHelper, poolData.chainId]);
+  }, [tokenAddress, address, writeContractAsync, baseDecimals, quoteBuy, useNative, nativeHelper, poolData.chainId, switchToTrade]);
 
   const handleBuy = withErrorHandling(async () => {
     if (!address || !connected) {
@@ -696,7 +700,7 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
         if (isUserRejectedError(err)) {
           toast.info('Approval cancelled in wallet.', { id: approvalToast });
         } else {
-          toast.error(getShortErrorMessage(err, 'Approval failed'), { id: approvalToast });
+          toast.error(isChainMismatchError(err) ? switchToTrade : getShortErrorMessage(err, 'Approval failed'), { id: approvalToast });
         }
         pendingTransactionToastIdRef.current = null;
         return;
@@ -748,6 +752,8 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
         if (!publicClient) throw new Error('No RPC connection');
         walletToastId = toast.loading('Sign the permit in your wallet...');
         pendingTransactionToastIdRef.current = walletToastId;
+        // Signing does not check the wallet's chain, and the permit names the pool's chain.
+        await getConnectorClient(wagmiConfig, { chainId: poolData.chainId });
 
         // Nonce and domain are read right before signing, so a permit never names a stale nonce.
         const coin = tokenAddress as `0x${string}`;
@@ -806,7 +812,7 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
           toast.info('Transaction cancelled in wallet.');
         }
       } else {
-        const message = isSlippageError(err) ? SLIPPAGE_MESSAGE : getShortErrorMessage(err, 'Failed to sell tokens');
+        const message = isChainMismatchError(err) ? switchToTrade : isSlippageError(err) ? SLIPPAGE_MESSAGE : getShortErrorMessage(err, 'Failed to sell tokens');
         if (currentToastId !== null) {
           toast.error(message, { id: currentToastId });
         } else {
@@ -1077,7 +1083,7 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
                 className={`w-full ${buttonColor} text-white`}
                 disabled={!buyAmount || !connected || isTrading || wrongNetwork}
               >
-                {wrongNetwork ? `Switch to ${poolChainName} to trade` : isTrading ? 'Processing...' : `Buy ${symbol} Tokens`}
+                {wrongNetwork ? switchToTrade : isTrading ? 'Processing...' : `Buy ${symbol} Tokens`}
               </Button>
             </div>
           </div>
@@ -1184,7 +1190,7 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
                 className="w-full bg-gray-100 hover:bg-gray-200 text-black border border-gray-300 dark:bg-neutral-800 dark:hover:bg-neutral-700 dark:text-white dark:border-neutral-600"
                 disabled={!sellAmount || !connected || isTrading || sellPaysNothing || wrongNetwork}
               >
-                {wrongNetwork ? `Switch to ${poolChainName} to trade` : isTrading ? 'Processing...' : `Sell ${symbol} Tokens`}
+                {wrongNetwork ? switchToTrade : isTrading ? 'Processing...' : `Sell ${symbol} Tokens`}
               </Button>
             </div>
           </div>
@@ -1246,6 +1252,7 @@ function PoolPageContent() {
 
   const { pool, userBalances, loading, error } = usePool(poolId, poolChainId, isConnected);
   const wrongNetwork = isWrongNetwork(walletChainId, poolChainId);
+  const switchToRebalance = `Switch to ${getChainConfig(poolChainId ?? 0)?.chain.name ?? 'the pool network'} to rebalance`;
   const queryClient = useQueryClient();
   const { data: walletClient } = useWalletClient();
 
@@ -1651,6 +1658,8 @@ function PoolPageContent() {
           || (err as Error).message?.toLowerCase().includes("user rejected")
           || (err as Error).message?.toLowerCase().includes("rejected transaction")) {
         errorMessage = "Transaction cancelled";
+      } else if (isChainMismatchError(err)) {
+        errorMessage = switchToRebalance;
       } else if ((err as Error).message?.includes("insufficient funds")) {
         errorMessage = "Insufficient funds";
       }
@@ -2176,7 +2185,7 @@ function PoolPageContent() {
                             {(isDistributeLoading || isTransactionPending) && (
                               <RefreshCw className="w-4 h-4 animate-spin mr-2" />
                             )}
-                            {wrongNetwork ? `Switch to ${getChainConfig(poolChainId ?? 0)?.chain.name ?? 'the pool network'} to rebalance` : 'Rebalance Pool'}
+                            {wrongNetwork ? switchToRebalance : 'Rebalance Pool'}
                           </Button>
                         </div>
                       </TooltipTrigger>

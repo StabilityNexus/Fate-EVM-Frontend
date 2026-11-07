@@ -221,6 +221,16 @@ export const getShortErrorMessage = (error: unknown, fallback: string): string =
   return e?.shortMessage || e?.message?.split('\n')[0] || fallback;
 };
 
+// "Wallet is on another chain": viem wraps ChainMismatchError inside the contract error; wagmi's chain check throws ConnectorChainMismatchError.
+export const isChainMismatchError = (error: unknown): boolean => {
+  const seen = new Set<unknown>();
+  for (let e = error as { name?: string; cause?: unknown } | undefined; e && !seen.has(e); e = e.cause as typeof e) {
+    if (e.name === 'ChainMismatchError' || e.name === 'ConnectorChainMismatchError') return true;
+    seen.add(e);
+  }
+  return false;
+};
+
 // Error reporting (for production monitoring)
 export const reportError = (error: AppError, additionalContext?: Record<string, unknown>) => {
   const errorReport = {
