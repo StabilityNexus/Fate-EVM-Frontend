@@ -34,7 +34,7 @@ import { Input } from '@/components/ui/input';
 import { Loading } from '@/components/ui/loading';
 import { formatNumber, formatNumberDown } from '@/utils/format';
 import { validateTransactionInput } from '@/lib/validation';
-import { withErrorHandling, createTransactionError, getShortErrorMessage } from '@/lib/errorHandler';
+import { withErrorHandling, createTransactionError, getShortErrorMessage, isChainMismatchError } from '@/lib/errorHandler';
 import { estimateBuy, DENOMINATOR, type BuyQuoteFailure } from '@/lib/estimateBuy';
 import { estimateSell, type SellQuoteFailure } from '@/lib/estimateSell';
 import { applySlippage, isSlippageError, SLIPPAGE_LABEL, SLIPPAGE_MESSAGE } from '@/lib/slippage';
@@ -694,7 +694,7 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
           toast.info('Transaction cancelled in wallet.');
         }
       } else {
-        const message = isSlippageError(err) ? SLIPPAGE_MESSAGE : getShortErrorMessage(err, "Failed to buy tokens");
+        const message = isChainMismatchError(err) ? switchToTrade : isSlippageError(err) ? SLIPPAGE_MESSAGE : getShortErrorMessage(err, "Failed to buy tokens");
         if (currentToastId !== null) {
           toast.error(message, { id: currentToastId });
         } else {
@@ -703,7 +703,7 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
       }
       pendingTransactionToastIdRef.current = null;
     }
-  }, [tokenAddress, address, writeContractAsync, baseDecimals, quoteBuy, useNative, nativeHelper, poolData.chainId, pricesNotReady]);
+  }, [tokenAddress, address, writeContractAsync, baseDecimals, quoteBuy, useNative, nativeHelper, poolData.chainId, pricesNotReady, switchToTrade]);
 
   const handleBuy = withErrorHandling(async () => {
     if (!address || !connected) {
@@ -762,7 +762,7 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
         if (isUserRejectedError(err)) {
           toast.info('Approval cancelled in wallet.', { id: approvalToast });
         } else {
-          toast.error(getShortErrorMessage(err, 'Approval failed'), { id: approvalToast });
+          toast.error(isChainMismatchError(err) ? switchToTrade : getShortErrorMessage(err, 'Approval failed'), { id: approvalToast });
         }
         pendingTransactionToastIdRef.current = null;
         return;
@@ -884,7 +884,7 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
           toast.info('Transaction cancelled in wallet.');
         }
       } else {
-        const message = isSlippageError(err) ? SLIPPAGE_MESSAGE : getShortErrorMessage(err, 'Failed to sell tokens');
+        const message = isChainMismatchError(err) ? switchToTrade : isSlippageError(err) ? SLIPPAGE_MESSAGE : getShortErrorMessage(err, 'Failed to sell tokens');
         if (currentToastId !== null) {
           toast.error(message, { id: currentToastId });
         } else {
@@ -1823,6 +1823,8 @@ function PoolPageContent({ poolId, poolChainId, checkedOracle, priceFeedName }: 
           || (err as Error).message?.toLowerCase().includes("user rejected")
           || (err as Error).message?.toLowerCase().includes("rejected transaction")) {
         errorMessage = "Transaction cancelled";
+      } else if (isChainMismatchError(err)) {
+        errorMessage = switchToRebalance;
       } else if ((err as Error).message?.includes("insufficient funds")) {
         errorMessage = "Insufficient funds";
       }
