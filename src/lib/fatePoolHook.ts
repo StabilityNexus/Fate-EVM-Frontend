@@ -52,7 +52,7 @@ export interface UseFatePoolsStorageReturn {
   clearAllData: () => Promise<void>;
   
   // Portfolio operations
-  savePortfolioPosition: (position: Omit<PortfolioPosition, 'id'>) => Promise<void>;
+  savePortfolioPosition: (position: Omit<PortfolioPosition, 'lastUpdated'>) => Promise<void>;
   getPortfolioPositions: (userAddress: string, chainId: SupportedChainId) => Promise<PortfolioPosition[]>;
   savePortfolioTransaction: (transaction: Omit<PortfolioTransaction, 'id'>) => Promise<void>;
   getPortfolioTransactions: (userAddress: string, chainId: SupportedChainId) => Promise<PortfolioTransaction[]>;
@@ -76,12 +76,8 @@ export const useFatePoolsStorage = (): UseFatePoolsStorageReturn => {
   const indexedDB = useIndexedDB();
 
   // Legacy wrapper functions to maintain backward compatibility
-  const savePortfolioPosition = useCallback(async (position: Omit<PortfolioPosition, 'id'>) => {
-    const positionWithId: Omit<PortfolioPosition, 'lastUpdated'> = {
-      ...position,
-      id: `${position.userAddress}-${position.poolAddress}-${position.tokenType}`
-    };
-    return indexedDB.savePortfolioPosition(positionWithId);
+  const savePortfolioPosition = useCallback(async (position: Omit<PortfolioPosition, 'lastUpdated'>) => {
+    return indexedDB.savePortfolioPosition(position);
   }, [indexedDB]);
 
   const getPortfolioPositions = useCallback(async (userAddress: string, chainId: SupportedChainId) => {
