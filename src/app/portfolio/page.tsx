@@ -39,6 +39,7 @@ import { getChainConfig } from "@/utils/chainConfig";
 import { getTransport, getScanTransport } from "@/utils/rpcTransport";
 import { scanLogsChunked, getAbiEvent, mapWithConcurrency } from "@/lib/scanLogs";
 import { readScanWatermark, writeScanWatermark } from "@/lib/scanWatermark";
+import { createPortfolioPositionId, hasTruncatedPortfolioHistory } from "@/lib/portfolioPosition";
 import { logger } from "@/lib/logger";
 import { getPriceFeedName } from "@/utils/supportedChainFeed";
 import { TradeHistoryCard } from "@/components/Portfolio/TradeHistoryCard";
@@ -193,8 +194,11 @@ const calculateTokenMetricsWithEvents = async (
     // Truncation is only visible on the run that drops rows, and the dropped range is never
     // rescanned, so the marker has to be read back rather than recomputed.
     const cachedPositions = await storage.getPortfolioPositions(userAddress, chainId as SupportedChainId);
-    const priorTruncated = cachedPositions.some(
-      (p: PortfolioPosition) => p.id === `${userAddress}-${tokenAddress}-${chainId}` && p.historyTruncated === true
+    const priorTruncated = hasTruncatedPortfolioHistory(
+      cachedPositions,
+      userAddress,
+      tokenAddress,
+      chainId as SupportedChainId
     );
 
     // A cached row keeps its block number, so a missing time can still be fetched back.
@@ -452,7 +456,7 @@ const calculateTokenMetricsWithEvents = async (
         if (bn > maxBlockNumber) maxBlockNumber = bn;
       }
       const position: PortfolioPosition = {
-        id: `${userAddress}-${tokenAddress}-${chainId}`,
+        id: createPortfolioPositionId(userAddress, tokenAddress, chainId as SupportedChainId),
         userAddress,
         tokenAddress,
         poolAddress,
