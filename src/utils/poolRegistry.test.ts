@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkPool } from "@/utils/poolRegistry";
+import { checkPool, findPoolNetwork } from "@/utils/poolRegistry";
 
 // Pools from the Sepolia factory in src/utils/addresses.ts.
 const FACTORY_POOL = "0xA0521aEEa7CcbeBefaAb86c89d91A4C818006e3C";
@@ -46,5 +46,30 @@ describe("checkPool", () => {
 
   it("keeps a verified pool open when a later refresh fails", () => {
     expect(checkPool(FACTORY_POOL, FACTORY_POOLS, { isError: true, isFetching: false })).toBe("verified");
+  });
+});
+
+describe("findPoolNetwork", () => {
+  const sepolia = { chainId: 11155111, pools: FACTORY_POOLS };
+  const polygon = { chainId: 137, pools: [OTHER_CONTRACT] } as const;
+
+  it("opens the only matching factory regardless of order or address case", () => {
+    expect(findPoolNetwork(OTHER_CONTRACT, [sepolia, polygon])).toBe(137);
+    expect(findPoolNetwork(FACTORY_POOL.toLowerCase() as `0x${string}`, [polygon, sepolia])).toBe(11155111);
+  });
+
+  it("asks for a network when both factories contain the address", () => {
+    expect(findPoolNetwork(FACTORY_POOL, [sepolia, { ...polygon, pools: FACTORY_POOLS }])).toBe("ambiguous");
+  });
+
+  it("does not infer a network from partial data", () => {
+    const failed = { ...polygon, pools: undefined };
+    expect(findPoolNetwork(FACTORY_POOL, [sepolia, failed])).toBe("incomplete");
+    expect(findPoolNetwork(OTHER_CONTRACT, [sepolia, failed])).toBe("incomplete");
+    expect(findPoolNetwork(OTHER_CONTRACT, [])).toBe("incomplete");
+  });
+
+  it("rejects addresses missing from all factory lists", () => {
+    expect(findPoolNetwork(OTHER_CONTRACT, [sepolia, { ...polygon, pools: [] }])).toBe("unregistered");
   });
 });

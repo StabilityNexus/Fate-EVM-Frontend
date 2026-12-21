@@ -13,3 +13,14 @@ export const checkPool = (
   if (isError) return "error";
   return factoryPools === undefined ? "checking" : "unregistered";
 };
+
+// A failed read leaves the address ambiguous, even if another factory matched.
+export function findPoolNetwork(
+  poolId: Address,
+  networks: readonly { chainId: number; pools: readonly Address[] | undefined }[],
+): number | "incomplete" | "ambiguous" | "unregistered" {
+  if (!networks.length || networks.some(({ pools }) => !pools)) return "incomplete";
+  const matches = networks.filter(({ pools }) => pools?.some((pool) => isAddressEqual(pool, poolId)));
+  if (matches.length === 0) return "unregistered";
+  return matches.length === 1 ? matches[0].chainId : "ambiguous";
+}

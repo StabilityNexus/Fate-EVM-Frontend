@@ -502,4 +502,4 @@ export const PredictionPoolFactoryABI = [
     "name": "OnlyPendingDev",
     "inputs": []
   }
-]
+] as const;

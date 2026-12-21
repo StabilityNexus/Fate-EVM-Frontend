@@ -2,12 +2,7 @@ import React from "react";
 import { PredictionCard } from "@/components/FatePoolCard/FatePoolCard";
 import PoolTableView from "./PoolTableView";
 import type { Pool, PoolSortState, PoolSortField } from "@/lib/types";
-import { getPriceFeedName as getPriceFeedNameUtil } from "@/utils/supportedChainFeed";
 import { getChainConfig } from "@/utils/chainConfig";
-
-// Helper function to get oracle name/description
-const getOracleName = (oracleAddress: string, chainId: number): string =>
-  getPriceFeedNameUtil(oracleAddress, chainId);
 
 interface PoolListProps {
   loading: boolean;
@@ -151,12 +146,12 @@ const PoolList: React.FC<PoolListProps> = ({
           </h2>
           <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
             {groupedPools[chainId].map((pool) => (
-              <div key={pool.id} className="relative h-full">
+              <div key={`${pool.chainId}:${pool.id}`} className="relative h-full">
                 <PredictionCard
                   name={pool.name}
                   baseToken={pool.baseToken}
                   creator={pool.creator}
-                  priceFeed={getOracleName(pool.priceFeedAddress, pool.chainId)}
+                  priceFeed={pool.priceFeedName}
                   bullCoinName={pool.bullToken.name}
                   bullCoinSymbol={pool.bullToken.symbol}
                   bearCoinName={pool.bearToken.name}

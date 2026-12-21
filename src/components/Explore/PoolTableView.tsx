@@ -1,12 +1,7 @@
 import React from "react";
 import { ExternalLink, TrendingUp, TrendingDown, ChevronUp, ChevronDown, ChevronsUpDown } from "lucide-react";
 import type { Pool, PoolSortState, PoolSortField } from "@/lib/types";
-import { getPriceFeedName as getPriceFeedNameUtil } from "@/utils/supportedChainFeed";
 import { formatTVL, formatVolume } from "@/utils/format";
-
-// Helper function to get oracle name/description
-const getOracleName = (oracleAddress: string, chainId: number): string =>
-  getPriceFeedNameUtil(oracleAddress, chainId);
 
 interface PoolTableViewProps {
   pools: Pool[];
@@ -86,7 +81,7 @@ const PoolTableView: React.FC<PoolTableViewProps> = ({ pools, onUsePool, isConne
           <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
             {pools.map((pool) => (
               <tr
-                key={pool.id}
+                key={`${pool.chainId}:${pool.id}`}
                 onClick={() => onUsePool(pool.id)}
                 className="group cursor-pointer transition-colors duration-200 hover:bg-gray-50 dark:hover:bg-white/5"
               >
@@ -102,7 +97,7 @@ const PoolTableView: React.FC<PoolTableViewProps> = ({ pools, onUsePool, isConne
                 </td>
                 <td className="px-4 py-4 sm:px-6">
                   <div className="text-sm font-medium text-gray-900 dark:text-white">
-                    {getOracleName(pool.priceFeedAddress, pool.chainId)}
+                    {pool.priceFeedName}
                   </div>
                   <div className="hidden text-xs text-gray-500 dark:text-gray-400 md:block mt-0.5">
                     {formatAddress(pool.priceFeedAddress)}

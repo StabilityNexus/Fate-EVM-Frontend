@@ -73,6 +73,7 @@ export interface Pool extends PredictionPool {
   bullPercentage: number;
   bearPercentage: number;
   previous_price: bigint;
+  priceFeedName: string;
   // Base-token decimals/symbol + total reserves (bull + bear), for the TVL column
   baseDecimals: number;
   baseSymbol: string;
