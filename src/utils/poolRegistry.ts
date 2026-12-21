@@ -30,3 +30,9 @@ export function findPoolNetwork(
   if (matches.length === 0) return "unregistered";
   return matches.length === 1 ? matches[0].chainId : "ambiguous";
 }
+
+// Only a finished lookup with no failed read picks the network, never a cached match.
+export const foundPoolNetwork = (
+  result: ReturnType<typeof findPoolNetwork> | null,
+  { isFetching, isError }: { isFetching: boolean; isError: boolean },
+): number | undefined => (typeof result === "number" && !isFetching && !isError ? result : undefined);

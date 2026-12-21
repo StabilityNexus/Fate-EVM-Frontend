@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkPool, findPoolNetwork, keepLongerList } from "@/utils/poolRegistry";
+import { checkPool, findPoolNetwork, foundPoolNetwork, keepLongerList } from "@/utils/poolRegistry";
 
 // Pools from the Sepolia factory in src/utils/addresses.ts.
 const FACTORY_POOL = "0xA0521aEEa7CcbeBefaAb86c89d91A4C818006e3C";
@@ -85,5 +85,22 @@ describe("keepLongerList", () => {
     const grown = [...FACTORY_POOLS, OTHER_CONTRACT];
     expect(keepLongerList([...FACTORY_POOLS], grown)).toEqual(grown);
     expect(keepLongerList(undefined, [...FACTORY_POOLS])).toEqual([...FACTORY_POOLS]);
+  });
+});
+
+describe("foundPoolNetwork", () => {
+  it("waits for the fresh lists before using a match", () => {
+    expect(foundPoolNetwork(137, { isFetching: true, isError: false })).toBeUndefined();
+    expect(foundPoolNetwork(137, { isFetching: false, isError: false })).toBe(137);
+  });
+
+  it("does not use a match from a lookup that failed", () => {
+    expect(foundPoolNetwork(137, { isFetching: false, isError: true })).toBeUndefined();
+  });
+
+  it("has nothing to use without a single match", () => {
+    for (const result of [null, "incomplete", "ambiguous", "unregistered"] as const) {
+      expect(foundPoolNetwork(result, { isFetching: false, isError: false })).toBeUndefined();
+    }
   });
 });

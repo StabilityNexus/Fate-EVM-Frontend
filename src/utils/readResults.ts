@@ -26,6 +26,22 @@ export const isKeptRead = (reads: unknown): boolean => typeof reads === "object"
 export const shouldRetryRead = (reads: Reads, indexes?: readonly number[]): boolean =>
   readFailed(reads, indexes) || isKeptRead(reads);
 
+export const retryReadInterval = (indexes?: readonly number[]) =>
+  ({ state }: { state: { error: unknown; data: unknown } }): number | false =>
+    state.error || shouldRetryRead(state.data as Reads, indexes) ? 15_000 : false;
+
+export const retryOnError = ({ state }: { state: { error: unknown } }): number | false => (state.error ? 15_000 : false);
+
+// True while a query fetches again after its last fetch failed, when isError alone may already be cleared.
+export const isRetryingAfterError = ({ isFetching, errorUpdatedAt, dataUpdatedAt }: { isFetching: boolean; errorUpdatedAt: number; dataUpdatedAt: number }): boolean =>
+  isFetching && errorUpdatedAt > dataUpdatedAt;
+
+// Reading dataUpdatedAt is what re-renders the page when a failed refetch keeps the old data.
+export const refreshFailed = ({ data, error, dataUpdatedAt }: { data: unknown; error: unknown; dataUpdatedAt: number }): boolean =>
+  dataUpdatedAt > 0 && (isKeptRead(data) || (data !== undefined && !!error));
+
+export const readsOutOfDate = (readAt: number, now: number, maxAgeMs: number): boolean => now - readAt > maxAgeMs;
+
 // Query structuralSharing that keeps the last read that worked when a refetch fails as a whole,
 // so an RPC outage does not blank the page. Anything else is shared the way wagmi does it.
 export const keepLastGoodRead = (indexes?: readonly number[]) => (prev: unknown, next: unknown): unknown => {
