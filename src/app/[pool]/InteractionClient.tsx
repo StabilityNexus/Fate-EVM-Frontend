@@ -4,7 +4,9 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { RefreshCw, Wrench, TrendingUp, TrendingDown } from 'lucide-react';
 import {
   useAccount,
+  useChainId,
   useWalletClient,
+  useReadContract,
   useReadContracts,
   useWriteContract,
   useWaitForTransactionReceipt,
@@ -14,6 +16,7 @@ import {
 } from 'wagmi';
 import { formatUnits, parseUnits, type Address, createPublicClient, isAddress, BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError } from 'viem';
 import { PredictionPoolABI } from '@/utils/abi/PredictionPool';
+import { PredictionPoolFactoryABI } from '@/utils/abi/PredictionPoolFactory';
 import { CoinABI } from '@/utils/abi/Coin';
 import { ERC20ABI } from '@/utils/abi/ERC20';
 import { IOracleABI } from '@/utils/abi/IOracle';
@@ -42,7 +45,8 @@ import { useTheme } from "next-themes";
 import { Info } from 'lucide-react';
 import { logger } from "@/lib/logger";
 import { getChainConfig } from "@/utils/chainConfig";
-import { WrappedNatives, NativeHelpers, NATIVE_BUY_GAS, NATIVE_SELL_GAS } from "@/utils/addresses";
+import { FatePoolFactories, WrappedNatives, NativeHelpers, NATIVE_BUY_GAS, NATIVE_SELL_GAS } from "@/utils/addresses";
+import { checkPool } from "@/utils/poolRegistry";
 import { buildPermitTypedData, splitPermitSignature, permitDeadline } from "@/lib/permit";
 import { getScanTransport, getScanChunkSize } from "@/utils/rpcTransport";
 import { scanLogsChunked, getAbiEvent } from "@/lib/scanLogs";
@@ -60,8 +64,7 @@ const isPageRead = (query: { queryKey: readonly unknown[] }) =>
 
 
 // EVM-based pool hook
-const usePool = (poolId: Address | undefined, isConnected: boolean) => {
-  const { chain } = useAccount();
+const usePool = (poolId: Address | undefined, chainId: number, isConnected: boolean) => {
   const { address } = useAccount();
 
   const [pool, setPool] = useState<{
@@ -275,7 +278,7 @@ const usePool = (poolId: Address | undefined, isConnected: boolean) => {
         bear_percentage: bearPercentage,
         base_decimals: baseDecimals,
         base_symbol: baseSymbol,
-        chainId: chain?.id || 11155111,
+        chainId,
       };
 
       setPool(newPool);
@@ -284,7 +287,7 @@ const usePool = (poolId: Address | undefined, isConnected: boolean) => {
       setError((e as Error).message || "Failed to load pool data");
       setLoading(false);
     }
-  }, [poolId, poolReadError, poolNotFound, tokenQueryError, tokenData, userBalancesData, isConnected, poolName, baseToken, bullAddr, bearAddr, vaultCreator, chain, poolFeeData, oracle, leverage]);
+  }, [poolId, poolReadError, poolNotFound, tokenQueryError, tokenData, userBalancesData, isConnected, poolName, baseToken, bullAddr, bearAddr, vaultCreator, chainId, poolFeeData, oracle, leverage]);
 
   const userBalances = {
     bull_tokens: userBalancesData?.[0]?.result as bigint || BigInt(0),
@@ -1193,17 +1196,65 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
 //   return `${address.substring(0, 6)}...${address.substring(address.length - 4)}`;
 // };
 
+// Open only pools the Fate factory created on this chain.
 export default function InteractionClient() {
+  const poolIdParam = useSearchParams().get("id");
+  const chainId = useChainId();
+  if (!poolIdParam || !isAddress(poolIdParam)) return <PoolLoadError message="This link does not include a valid pool address." />;
+  const factory = FatePoolFactories[chainId];
+  if (!factory) return <PoolLoadError message="Fate has no pool factory on this network." />;
+  return <VerifiedPool key={`${chainId}:${poolIdParam}`} poolId={poolIdParam} chainId={chainId} factory={factory} />;
+}
+
+function VerifiedPool({ poolId, chainId, factory }: { poolId: Address; chainId: number; factory: Address }) {
+  const { data: factoryPools, isError, fetchStatus, refetch } = useReadContract({
+    address: factory,
+    abi: PredictionPoolFactoryABI,
+    functionName: 'getAllPools',
+    chainId,
+    query: { staleTime: 0 },
+  });
+  const status = checkPool(poolId, factoryPools as readonly Address[] | undefined, { isError, isFetching: fetchStatus !== "idle" });
+  if (status === "checking") return <PoolLoading />;
+  if (status === "error") return <PoolLoadError message="Could not check this pool with the Fate factory. Check your connection and try again." retry={() => void refetch()} />;
+  if (status === "unregistered") return <PoolLoadError message={`No Fate pool exists at this address on ${getChainConfig(chainId)?.name ?? "this network"}.`} retry={() => void refetch()} />;
+  return <PoolPageContent poolId={poolId} poolChainId={chainId} />;
+}
+
+function PoolLoading() {
+  return (
+    <div className="flex items-center justify-center h-screen bg-white dark:bg-black">
+      <Loading size="xl" />
+    </div>
+  );
+}
+
+function PoolLoadError({ message, retry }: { message: string; retry?: () => void }) {
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-white dark:bg-neutral-900">
+      <div className="text-center">
+        <h2 className="text-lg md:text-xl font-semibold mb-2 text-neutral-900 dark:text-white">
+          Error Loading Pool
+        </h2>
+        <p className="text-neutral-600 dark:text-neutral-400">{message}</p>
+        <div className="mt-6 flex justify-center gap-3">
+          {retry && <Button onClick={retry}>Try again</Button>}
+          <Button asChild variant="outline">
+            <Link href="/explorePools">Browse pools</Link>
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function PoolPageContent({ poolId, poolChainId }: { poolId: Address; poolChainId: number }) {
   // const stickyRef = useRef<HTMLElement | null>(null);
   // resolvedTheme, so a dark system theme counts as dark too.
   const { resolvedTheme: theme } = useTheme();
-  const params = useSearchParams();
   const { address, isConnected, chain, chainId: walletChainId } = useAccount(); // eslint-disable-line @typescript-eslint/no-unused-vars
-  // Validate poolId from query params - don't default to zero address
-  const poolIdParam = params.get("id");
-  const poolId = poolIdParam && isAddress(poolIdParam) ? (poolIdParam as Address) : undefined;
 
-  const { pool, userBalances, loading, error } = usePool(poolId, isConnected);
+  const { pool, userBalances, loading, error } = usePool(poolId, poolChainId, isConnected);
   const wrongNetwork = !!walletChainId && !!pool && walletChainId !== pool.chainId;
   const queryClient = useQueryClient();
   const { data: walletClient } = useWalletClient();
@@ -1811,28 +1862,9 @@ export default function InteractionClient() {
     };
   }, []);
 
-  if (loading && !pool)
-    return (
-      <div className="flex items-center justify-center h-screen bg-white dark:bg-black">
-        <Loading size="xl" />
-      </div>
-    );
+  if (loading && !pool) return <PoolLoading />;
 
-  if (error) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-white dark:bg-neutral-900">
-        <div className="text-center">
-          <h2 className="text-lg md:text-xl font-semibold mb-2 text-neutral-900 dark:text-white">
-            Error Loading Pool
-          </h2>
-          <p className="text-neutral-600 dark:text-neutral-400">{error}</p>
-          <Button asChild variant="outline" className="mt-6">
-            <Link href="/explorePools">Browse pools</Link>
-          </Button>
-        </div>
-      </div>
-    );
-  }
+  if (error) return <PoolLoadError message={error} />;
 
   return (
     <div className="min-h-screen bg-white dark:bg-black text-neutral-900 dark:text-white">
