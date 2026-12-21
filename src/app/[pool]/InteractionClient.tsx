@@ -1270,7 +1270,7 @@ function VerifiedPool({ poolId, chainId, factory }: { poolId: Address; chainId: 
 }
 
 function CheckedOracle({ poolId, chainId }: { poolId: Address; chainId: number }) {
-  const { data, isError, refetch } = useQuery({
+  const { data, isLoadingError, refetch } = useQuery({
     queryKey: ['poolOracle', chainId, poolId],
     queryFn: async () => {
       const chain = getChainConfig(chainId)?.chain;
@@ -1282,7 +1282,7 @@ function CheckedOracle({ poolId, chainId }: { poolId: Address; chainId: number }
       return { oracle, name: feed ? getPriceFeedName(feed, chainId) : CUSTOM_ORACLE };
     },
   });
-  if (isError) return <PoolLoadError message="Could not check this pool’s price source." retry={() => void refetch()} />;
+  if (isLoadingError) return <PoolLoadError message="Could not check this pool’s price source." retry={() => void refetch()} />;
   if (data === undefined) return <PoolLoading />;
   if (data === null) return <PoolLoadError message="Fate does not list this pool." />;
   return <PoolPageContent poolId={poolId} poolChainId={chainId} checkedOracle={data.oracle} priceFeedName={data.name} />;

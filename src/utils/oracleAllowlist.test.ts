@@ -119,13 +119,18 @@ describe("getPriceSource", () => {
   });
 
   it("says Unknown when only the adapter lookup fails", async () => {
+    const readContract = vi.fn(async ({ functionName }: { functionName: string }) => {
+      if (functionName === "priceFeedToAdapter") throw rateLimited();
+      throw new Error(`unexpected ${functionName}`);
+    });
     const client = {
-      readContract: async ({ functionName }: { functionName: string }) => {
-        if (functionName === "priceFeed") return ETH_USD_FEED;
-        throw rateLimited();
-      },
+      call: async () => ({ data: encodeAddress(ETH_USD_FEED) }),
+      readContract,
     } as unknown as PublicClient;
     expect(await getPriceSource(client, 11155111, ADAPTER)).toEqual({ name: UNKNOWN_PRICE_SOURCE, feed: null });
+    expect(readContract).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      address: FACTORY, functionName: "priceFeedToAdapter", args: [ETH_USD_FEED],
+    }));
   });
 
   it("keeps custom and unknown sources out of the feed filter", () => {
