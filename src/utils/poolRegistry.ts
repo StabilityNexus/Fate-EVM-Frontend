@@ -1,8 +1,14 @@
 import { isAddressEqual, type Address } from "viem";
+import { structuralSharing } from "wagmi/query";
 
 export type PoolCheck = "verified" | "checking" | "unregistered" | "error";
 
-// The factory only ever adds pools, so a pool found in any loaded list stays verified.
+// The factory only ever adds pools, so a shorter list comes from a node that is behind. The query keeps
+// the longer list it already has, so a verified pool stays verified.
+export const keepLongerList = (prev: unknown, next: unknown): unknown =>
+  Array.isArray(prev) && Array.isArray(next) && next.length < prev.length ? prev : structuralSharing(prev, next);
+
+// A pool in the loaded list stays verified while the list refreshes or a refresh fails.
 export const checkPool = (
   poolId: Address,
   factoryPools: readonly Address[] | undefined,

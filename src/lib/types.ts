@@ -55,7 +55,7 @@ export interface PredictionPool {
   name: string;
   baseToken: Address;
   priceFeedAddress: Address;
-  // The oracle contract of the pool. priceFeedAddress is the Chainlink feed behind it.
+  // The oracle contract of the pool. priceFeedAddress is the listed Chainlink feed behind it, or the oracle when the source is custom or unknown.
   oracleAddress?: Address;
   creator: Address;
   chainId: number;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkPool, findPoolNetwork } from "@/utils/poolRegistry";
+import { checkPool, findPoolNetwork, keepLongerList } from "@/utils/poolRegistry";
 
 // Pools from the Sepolia factory in src/utils/addresses.ts.
 const FACTORY_POOL = "0xA0521aEEa7CcbeBefaAb86c89d91A4C818006e3C";
@@ -71,5 +71,19 @@ describe("findPoolNetwork", () => {
 
   it("rejects addresses missing from all factory lists", () => {
     expect(findPoolNetwork(OTHER_CONTRACT, [sepolia, { ...polygon, pools: [] }])).toBe("unregistered");
+  });
+});
+
+describe("keepLongerList", () => {
+  it("keeps the longer list when a node that is behind answers with fewer pools", () => {
+    const loaded = [...FACTORY_POOLS];
+    expect(keepLongerList(loaded, [FACTORY_POOLS[0]])).toBe(loaded);
+    expect(checkPool(FACTORY_POOL, keepLongerList(loaded, [FACTORY_POOLS[0]]) as readonly `0x${string}`[], settled)).toBe("verified");
+  });
+
+  it("takes a list with new pools or the first list", () => {
+    const grown = [...FACTORY_POOLS, OTHER_CONTRACT];
+    expect(keepLongerList([...FACTORY_POOLS], grown)).toEqual(grown);
+    expect(keepLongerList(undefined, [...FACTORY_POOLS])).toEqual([...FACTORY_POOLS]);
   });
 });

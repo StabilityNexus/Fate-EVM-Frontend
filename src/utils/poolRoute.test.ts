@@ -51,7 +51,7 @@ describe("networkChoices", () => {
     ]);
   });
 
-  it("sends the issue's link to the Polygon pool once Polygon is picked", () => {
+  it("sends an address only link to the Polygon pool once Polygon is picked", () => {
     const polygonChoice = networkChoices(POOL, CHAINS).find((choice) => choice.chainId === polygon.id);
     expect(polygonChoice?.href).toBe(`/pool?id=${POOL}&chainId=137`);
   });

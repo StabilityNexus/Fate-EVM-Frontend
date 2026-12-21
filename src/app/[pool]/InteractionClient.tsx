@@ -20,13 +20,13 @@ import { CoinABI } from '@/utils/abi/Coin';
 import { ERC20ABI } from '@/utils/abi/ERC20';
 import { IOracleABI } from '@/utils/abi/IOracle';
 import { PredictionPoolFactoryABI } from '@/utils/abi/PredictionPoolFactory';
-import { getPriceFeedName } from '@/utils/supportedChainFeed';
-import { checkPool, findPoolNetwork } from '@/utils/poolRegistry';
-import { checkPoolOracle, isPoolDenied, isNamedFeed, CUSTOM_ORACLE } from '@/utils/oracleAllowlist';
+import { checkPool, findPoolNetwork, keepLongerList } from '@/utils/poolRegistry';
+import { keepLastGoodRead, readFailed, shouldRetryRead } from '@/utils/readResults';
+import { checkPoolOracle, isPoolDenied, isNamedFeed, keepCheckedSource, recheckInterval, CUSTOM_ORACLE, type CheckedSource } from '@/utils/oracleAllowlist';
 import { NativeCurrencyHelperABI } from '@/utils/abi/NativeCurrencyHelper';
 import { toast } from 'sonner';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
@@ -49,7 +49,7 @@ import { FatePoolFactories, WrappedNatives, NativeHelpers, NATIVE_BUY_GAS, NATIV
 import { buildPermitTypedData, splitPermitSignature, permitDeadline } from "@/lib/permit";
 import { getTransport, getScanTransport, getScanChunkSize } from "@/utils/rpcTransport";
 import { scanLogsChunked, getAbiEvent } from "@/lib/scanLogs";
-import { isWrongNetwork, networkChoices, resolvePoolChainId } from "@/utils/poolRoute";
+import { isWrongNetwork, networkChoices, poolHref, resolvePoolChainId } from "@/utils/poolRoute";
 import { config } from "@/utils/wagmiConfig";
 import { getConnectorClient } from "wagmi/actions";
 
@@ -64,6 +64,9 @@ const isPageRead = (query: { queryKey: readonly unknown[] }) =>
   ['readContract', 'readContracts', 'balance'].includes(query.queryKey[0] as string);
 
 
+
+// Positions of baseToken, bullCoin, bearCoin and oracle in the pool read.
+const POOL_CORE_READS = [0, 1, 2, 4] as const;
 
 // Each read names the pool's chain (useReadContracts ignores a top-level chainId).
 const usePool = (poolId: Address, chainId: number, isConnected: boolean) => {
@@ -110,7 +113,13 @@ const usePool = (poolId: Address, chainId: number, isConnected: boolean) => {
       { address: poolId, abi: PredictionPoolABI, functionName: 'poolName', chainId },
       { address: poolId, abi: PredictionPoolABI, functionName: 'leverage', chainId },
     ],
+    query: {
+      structuralSharing: keepLastGoodRead(POOL_CORE_READS),
+      // A failed read is tried again on the same schedule as the token reads below.
+      refetchInterval: ({ state }) => (state.error || shouldRetryRead(state.data, POOL_CORE_READS) ? 15_000 : false),
+    },
   });
+  const loadedRef = useRef(false);
 
   const baseToken = poolData?.[0]?.result as Address;
   const bullAddr = poolData?.[1]?.result as Address;
@@ -124,14 +133,14 @@ const usePool = (poolId: Address, chainId: number, isConnected: boolean) => {
   // failing as a query) is reported separately.
   const poolReadError = poolQueryError ?? (poolData === undefined
     ? undefined
-    : [0, 1, 2, 4].map((i) => poolData[i]).find((r) => r?.status === 'failure')?.error);
+    : POOL_CORE_READS.map((i) => poolData[i]).find((r) => r?.status === 'failure')?.error);
   const poolNotFound = poolReadError instanceof BaseError && poolReadError.walk(
     (e) => e instanceof ContractFunctionRevertedError || e instanceof ContractFunctionZeroDataError
   ) !== null;
 
   // The four rebalance-simulation inputs (both reserves, previousPrice, oraclePrice) share one
   // multicall so they resolve at the same block; splitting them risks a stale oldPrice.
-  const { data: tokenData, error: tokenQueryError } = useReadContracts({
+  const { data: tokenData, error: tokenQueryError, refetch: refetchTokens } = useReadContracts({
     contracts: bullAddr && bearAddr && oracle ? [
       { address: bullAddr, abi: CoinABI, functionName: 'name', chainId },
       { address: bullAddr, abi: CoinABI, functionName: 'symbol', chainId },
@@ -148,6 +157,7 @@ const usePool = (poolId: Address, chainId: number, isConnected: boolean) => {
     ] : [],
     query: {
       enabled: !!(bullAddr && bearAddr && oracle),
+      structuralSharing: keepLastGoodRead(),
       // Keeps the quote, and so the slippage bound, close to the chain on a page left open.
       refetchInterval: 15_000,
     }
@@ -160,6 +170,9 @@ const usePool = (poolId: Address, chainId: number, isConnected: boolean) => {
     ] : [],
     query: {
       enabled: !!(address && bullAddr && bearAddr),
+      structuralSharing: keepLastGoodRead(),
+      // Refreshed like the token reads, so a balance that failed to load after a trade catches up.
+      refetchInterval: 15_000,
     }
   });
 
@@ -169,6 +182,8 @@ const usePool = (poolId: Address, chainId: number, isConnected: boolean) => {
     ] : [],
     query: {
       enabled: !!bullAddr,
+      structuralSharing: keepLastGoodRead(),
+      refetchInterval: ({ state }) => (shouldRetryRead(state.data) ? 15_000 : false),
     }
   });
 
@@ -180,6 +195,10 @@ const usePool = (poolId: Address, chainId: number, isConnected: boolean) => {
       { address: poolId, abi: PredictionPoolABI, functionName: 'creatorFee', chainId },
       { address: poolId, abi: PredictionPoolABI, functionName: 'devFee', chainId },
     ] : [],
+    query: {
+      structuralSharing: keepLastGoodRead(),
+      refetchInterval: ({ state }) => (shouldRetryRead(state.data) ? 15_000 : false),
+    },
   });
 
 
@@ -187,7 +206,8 @@ const usePool = (poolId: Address, chainId: number, isConnected: boolean) => {
 
 
   useEffect(() => {
-    if (poolReadError) {
+    // A loaded page stays up: the factory never removes a pool, and some RPC errors look like reverts.
+    if (poolReadError && !loadedRef.current) {
       setError(poolNotFound
         ? `No pool was found at this address on ${getChainConfig(chainId)?.name ?? "this network"}.`
         : "Could not load this pool. Check your connection and try again.");
@@ -204,19 +224,27 @@ const usePool = (poolId: Address, chainId: number, isConnected: boolean) => {
       setLoading(true);
       return;
     }
+    // Supplies, reserves and decimals must come from the chain: placeholders would skew quotes and amounts.
+    if (readFailed(tokenData, [2, 5, 6, 7, 8])) {
+      if (!loadedRef.current) {
+        setError("Could not load this pool. Check your connection and try again.");
+        setLoading(false);
+      }
+      return;
+    }
     setError(null);
 
     try {
       const bullName = tokenData?.[0]?.result as string || 'Bull Token';
       const bullSymbol = tokenData?.[1]?.result as string || 'BULL';
-      const bullSupply = tokenData?.[2]?.result as bigint || BigInt(0);
+      const bullSupply = tokenData[2]?.result as bigint;
       const bearName = tokenData?.[3]?.result as string || 'Bear Token';
       const bearSymbol = tokenData?.[4]?.result as string || 'BEAR';
-      const bearSupply = tokenData?.[5]?.result as bigint || BigInt(0);
-      const bullReserve = tokenData?.[6]?.result as bigint || BigInt(0);
-      const bearReserve = tokenData?.[7]?.result as bigint || BigInt(0);
+      const bearSupply = tokenData[5]?.result as bigint;
+      const bullReserve = tokenData[6]?.result as bigint;
+      const bearReserve = tokenData[7]?.result as bigint;
       // Reserves are base-token balances, denominated in base-token decimals (not 18).
-      const baseDecimals = tokenData?.[8]?.result !== undefined ? Number(tokenData[8].result) : 18;
+      const baseDecimals = Number(tokenData[8]?.result);
       const baseSymbol = tokenData?.[9]?.result as string || 'tokens';
       const oraclePrice = tokenData?.[10]?.result as bigint | undefined;
       const previousPrice = tokenData?.[11]?.result as bigint | undefined;
@@ -273,6 +301,7 @@ const usePool = (poolId: Address, chainId: number, isConnected: boolean) => {
       };
 
       setPool(newPool);
+      loadedRef.current = true;
       setLoading(false);
     } catch (e: unknown) {
       setError((e as Error).message || "Failed to load pool data");
@@ -286,7 +315,8 @@ const usePool = (poolId: Address, chainId: number, isConnected: boolean) => {
   };
   const userAvgPrices = { bull_avg_price: 0, bear_avg_price: 0 };
 
-  return { pool, userBalances, userAvgPrices, loading, error, refetch: refetchPool };
+  const refetch = () => Promise.all([refetchPool(), ...(bullAddr && bearAddr && oracle ? [refetchTokens()] : [])]);
+  return { pool, userBalances, userAvgPrices, loading, error, refetch };
 };
 
 
@@ -369,7 +399,7 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
   payNative: boolean;
 }) {
   const { address, chainId: walletChainId } = useAccount();
-  // wagmi sends a write to whatever chain the wallet is on, so trades are blocked off the pool's chain.
+  // Writes name the pool's chain and fail off it, so trades are disabled off the pool's chain.
   const wrongNetwork = isWrongNetwork(walletChainId, poolData.chainId);
   const poolChainName = getChainConfig(poolData.chainId)?.chain.name ?? 'the pool network';
   const switchToTrade = `Switch to ${poolChainName} to trade`;
@@ -1206,8 +1236,8 @@ export default function InteractionClient() {
   return <VerifiedPool key={`${chainId}:${poolIdParam}`} poolId={poolIdParam} chainId={chainId} factory={factory} />;
 }
 
-// Search and old links only include an address. Never use the wallet to break a tie.
-const factories = config.chains.map(({ id }) => ({
+// Some links only include an address. Never use the wallet to break a tie.
+const factories = config.chains.filter(({ id }) => FatePoolFactories[id]).map(({ id }) => ({
   address: FatePoolFactories[id],
   abi: PredictionPoolFactoryABI,
   functionName: "getAllPools",
@@ -1215,21 +1245,23 @@ const factories = config.chains.map(({ id }) => ({
 } as const));
 
 function FindPool({ poolId }: { poolId: Address }) {
-  const { data, isError, isPending, refetch } = useReadContracts({
+  const router = useRouter();
+  const { data, isError, isPending, isFetching, refetch } = useReadContracts({
     contracts: factories,
     query: { staleTime: 0 },
   });
-  if (isPending) return <PoolLoading />;
-  const result = findPoolNetwork(poolId, factories.map(({ chainId }, i) => ({
+  const result = isPending ? null : findPoolNetwork(poolId, factories.map(({ chainId }, i) => ({
     chainId,
     pools: isError ? undefined : data?.[i]?.result as readonly Address[] | undefined,
   })));
+  // Once found, use the pool's own link, so a later failed read on another network cannot replace the page.
+  useEffect(() => {
+    if (typeof result === "number") router.replace(poolHref(poolId, result));
+  }, [result, poolId, router]);
+  // A cached list may predate the pool, so wait for the fresh one before saying no pool was found.
+  if (result === null || typeof result === "number" || isFetching) return <PoolLoading />;
   if (result === "unregistered") {
     return <PoolLoadError message="No Fate pool was found on the supported networks." retry={() => void refetch()} />;
-  }
-  if (typeof result === "number") {
-    if (isPoolDenied(result, poolId)) return <PoolLoadError message="Fate does not list this pool on this network." />;
-    return <CheckedOracle key={result} poolId={poolId} chainId={result} />;
   }
   return (
     <div className="min-h-screen flex items-center justify-center bg-white dark:bg-neutral-900">
@@ -1260,7 +1292,7 @@ function VerifiedPool({ poolId, chainId, factory }: { poolId: Address; chainId: 
     abi: PredictionPoolFactoryABI,
     functionName: 'getAllPools',
     chainId,
-    query: { staleTime: 0 },
+    query: { staleTime: 0, structuralSharing: keepLongerList },
   });
   const status = checkPool(poolId, factoryPools as readonly Address[] | undefined, { isError, isFetching: fetchStatus !== "idle" });
   if (status === "checking") return <PoolLoading />;
@@ -1277,14 +1309,15 @@ function CheckedOracle({ poolId, chainId }: { poolId: Address; chainId: number }
       if (!chain) throw new Error("Unsupported network");
       const client = createPublicClient({ chain, transport: getTransport(chainId), ccipRead: false }) as PublicClient;
       const oracle = await client.readContract({ address: poolId, abi: PredictionPoolABI, functionName: 'oracle' }) as Address;
-      const { listed, feed } = await checkPoolOracle(client, chainId, poolId, oracle);
-      if (!listed) return null;
-      return { oracle, name: feed ? getPriceFeedName(feed, chainId) : CUSTOM_ORACLE };
+      const { listed, name } = await checkPoolOracle(client, chainId, poolId, oracle);
+      return listed ? { oracle, name } : null;
     },
+    structuralSharing: (prev, next) => keepCheckedSource(prev as CheckedSource | undefined, next as CheckedSource),
+    refetchInterval: ({ state }) => recheckInterval(state.data),
   });
-  if (isLoadingError) return <PoolLoadError message="Could not check this pool’s price source." retry={() => void refetch()} />;
+  if (isLoadingError) return <PoolLoadError message="Could not check whether Fate lists this pool." retry={() => void refetch()} />;
   if (data === undefined) return <PoolLoading />;
-  if (data === null) return <PoolLoadError message="Fate does not list this pool." />;
+  if (data === null) return <PoolLoadError message="Fate does not list this pool." retry={() => void refetch()} />;
   return <PoolPageContent poolId={poolId} poolChainId={chainId} checkedOracle={data.oracle} priceFeedName={data.name} />;
 }
 
@@ -1320,7 +1353,7 @@ function PoolPageContent({ poolId, poolChainId, checkedOracle, priceFeedName }: 
 }) {
   const { resolvedTheme: theme } = useTheme();
   const { address, isConnected, chainId: walletChainId } = useAccount();
-  const { pool, userBalances, loading, error } = usePool(poolId, poolChainId, isConnected);
+  const { pool, userBalances, loading, error, refetch: refetchPool } = usePool(poolId, poolChainId, isConnected);
   const wrongNetwork = isWrongNetwork(walletChainId, poolChainId);
   const switchToRebalance = `Switch to ${getChainConfig(poolChainId)?.chain.name ?? 'the pool network'} to rebalance`;
   const queryClient = useQueryClient();
@@ -1332,6 +1365,10 @@ function PoolPageContent({ poolId, poolChainId, checkedOracle, priceFeedName }: 
       { address: poolId, abi: PredictionPoolABI, functionName: 'getCurrentPrice', chainId: poolChainId },
       { address: poolId, abi: PredictionPoolABI, functionName: 'previousPrice', chainId: poolChainId },
     ] : [],
+    query: {
+      structuralSharing: keepLastGoodRead(),
+      refetchInterval: ({ state }) => (shouldRetryRead(state.data) ? 15_000 : false),
+    },
   });
 
   const [isDistributeLoading, setIsDistributeLoading] = useState(false);
@@ -1655,8 +1692,7 @@ function PoolPageContent({ poolId, poolChainId, checkedOracle, priceFeedName }: 
     }
   }, [poolId, cacheKey]);
 
-  // Fetch last rebalance event on mount and when pool/wallet changes.
-  // The function itself handles the case where chain is not yet determined.
+  // Fetch the last rebalance event on mount and again once the pool has loaded.
   useEffect(() => {
     if (poolId) {
       fetchLastRebalanceEvent();
@@ -1813,7 +1849,7 @@ function PoolPageContent({ poolId, poolChainId, checkedOracle, priceFeedName }: 
   const chainId = poolChainId;
 
   const hasPriceFeed = isNamedFeed(priceFeedName);
-  const isCustomOracle = !hasPriceFeed;
+  const isCustomOracle = priceFeedName === CUSTOM_ORACLE;
   // The native toggle exists only on a wrapped-native pool with a helper deployed on its chain.
   const wrappedNative = WrappedNatives[chainId];
   const nativeAvailable = !!wrappedNative && !!NativeHelpers[chainId]
@@ -1887,7 +1923,7 @@ function PoolPageContent({ poolId, poolChainId, checkedOracle, priceFeedName }: 
   }, []);
 
   if (loading && !pool) return <PoolLoading />;
-  if (error) return <PoolLoadError message={error} />;
+  if (error) return <PoolLoadError message={error} retry={() => void refetchPool()} />;
   if (pool?.oracle_address?.toLowerCase() !== checkedOracle.toLowerCase()) {
     return <PoolLoadError message="The pool’s price source changed. Reload the page to check it again." />;
   }
@@ -1968,9 +2004,11 @@ function PoolPageContent({ poolId, poolChainId, checkedOracle, priceFeedName }: 
                   </TooltipProvider>
                 </span>
               </div>
-              {isCustomOracle && (
+              {!hasPriceFeed && (
                 <p className="mt-2 max-w-xl text-sm text-amber-700 dark:text-amber-400">
-                  This pool uses a custom oracle. Its prices determine how funds move between vaults.
+                  {isCustomOracle
+                    ? "This pool uses a custom oracle. Its prices determine how funds move between vaults."
+                    : "This pool’s price source could not be checked. Its prices determine how funds move between vaults."}
                 </p>
               )}
               {nativeAvailable && (
@@ -2084,7 +2122,9 @@ function PoolPageContent({ poolId, poolChainId, checkedOracle, priceFeedName }: 
                   />
                 ) : (
                   <div className="flex h-[453px] items-center justify-center rounded-lg border border-dashed border-neutral-300 p-6 text-center text-sm text-neutral-600 dark:border-neutral-700 dark:text-neutral-400">
-                    This pool uses a custom oracle, so there is no market chart for it.
+                    {isCustomOracle
+                      ? "This pool uses a custom oracle, so there is no market chart for it."
+                      : "This pool’s price source could not be checked, so there is no market chart."}
                   </div>
                 )}
 

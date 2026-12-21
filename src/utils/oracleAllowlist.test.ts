@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createPublicClient, custom, encodeAbiParameters, encodeErrorResult, encodeFunctionResult, ExecutionRevertedError, HttpRequestError, multicall3Abi, type Address, type PublicClient } from "viem";
 import { sepolia } from "viem/chains";
-import { checkPoolOracle, CUSTOM_ORACLE, DENIED_ORACLES, DENIED_POOLS, getPriceSource, isNamedFeed, UNKNOWN_PRICE_SOURCE } from "@/utils/oracleAllowlist";
+import { ALLOWED_ORACLES, checkPoolOracle, CUSTOM_ORACLE, DENIED_ORACLES, DENIED_POOLS, getOracleVerdict, getPriceSource, recheckInterval, isNamedFeed, keepCheckedSource, UNKNOWN_PRICE_SOURCE } from "@/utils/oracleAllowlist";
 
 // Real Sepolia values: pool 0xA052... uses the ETH / USD adapter from the Fate adapter factory.
 const POOL: Address = "0xA0521aEEa7CcbeBefaAb86c89d91A4C818006e3C";
@@ -37,31 +37,31 @@ describe("checkPoolOracle", () => {
   });
 
   it("trusts the Fate adapter for a listed Chainlink feed", async () => {
-    expect(await checkPoolOracle(chain, 11155111, POOL, ADAPTER)).toEqual({ listed: true, feed: ETH_USD_FEED });
+    expect(await checkPoolOracle(chain, 11155111, POOL, ADAPTER)).toEqual({ listed: true, name: "ETH / USD", feed: ETH_USD_FEED });
   });
 
   it("flags an oracle that claims a listed feed but is not the Fate adapter for it", async () => {
     const client = stubClient({ [OTHER]: ETH_USD_FEED }, { [ETH_USD_FEED.toLowerCase()]: ADAPTER });
-    expect(await checkPoolOracle(client, 11155111, POOL, OTHER)).toEqual({ listed: true, feed: null });
+    expect(await checkPoolOracle(client, 11155111, POOL, OTHER)).toEqual({ listed: true, name: CUSTOM_ORACLE, feed: null });
   });
 
   it("flags a Fate adapter that wraps a feed outside the list", async () => {
-    const fakeFeed: Address = "0x00000000000000000000000000000000000000cc";
-    const client = stubClient({ [OTHER]: fakeFeed }, { [fakeFeed]: OTHER });
-    expect(await checkPoolOracle(client, 11155111, POOL, OTHER)).toEqual({ listed: true, feed: null });
+    const unlistedFeed: Address = "0x00000000000000000000000000000000000000cc";
+    const client = stubClient({ [OTHER]: unlistedFeed }, { [unlistedFeed]: OTHER });
+    expect(await checkPoolOracle(client, 11155111, POOL, OTHER)).toEqual({ listed: true, name: CUSTOM_ORACLE, feed: null });
   });
 
   it("flags an oracle with no price feed", async () => {
-    expect(await checkPoolOracle(chain, 11155111, POOL, OTHER)).toEqual({ listed: true, feed: null });
-    expect(await checkPoolOracle(stubClient({}, {}, reverted), 11155111, POOL, OTHER)).toEqual({ listed: true, feed: null });
+    expect(await checkPoolOracle(chain, 11155111, POOL, OTHER)).toEqual({ listed: true, name: CUSTOM_ORACLE, feed: null });
+    expect(await checkPoolOracle(stubClient({}, {}, reverted), 11155111, POOL, OTHER)).toEqual({ listed: true, name: CUSTOM_ORACLE, feed: null });
   });
 
   it("does not trust a feed on a chain without the Fate adapter factory", async () => {
-    expect(await checkPoolOracle(chain, 1, POOL, ADAPTER)).toEqual({ listed: true, feed: null });
+    expect(await checkPoolOracle(chain, 1, POOL, ADAPTER)).toEqual({ listed: true, name: CUSTOM_ORACLE, feed: null });
   });
 
-  it("throws on an RPC failure so the page retries instead of warning", async () => {
-    await expect(checkPoolOracle(stubClient({}, {}, rateLimited), 11155111, POOL, ADAPTER)).rejects.toThrow("HTTP request failed");
+  it("keeps the pool open with an Unknown price source when the RPC fails", async () => {
+    expect(await checkPoolOracle(stubClient({}, {}, rateLimited), 11155111, POOL, ADAPTER)).toEqual({ listed: true, name: UNKNOWN_PRICE_SOURCE, feed: null });
   });
 
   it("does not list a pool or an oracle that Fate denies", async () => {
@@ -84,19 +84,88 @@ describe("checkPoolOracle", () => {
   });
 });
 
+// With an allowlist set, an oracle outside it is listed only when it is a Fate adapter.
+const withAllowlist = async (run: () => Promise<void>) => {
+  const allowed = ALLOWED_ORACLES as Record<number, Address[]>;
+  const previous = allowed[11155111];
+  allowed[11155111] = [OTHER];
+  try {
+    await run();
+  } finally {
+    allowed[11155111] = previous;
+  }
+};
+
+describe("getOracleVerdict with an allowlist", () => {
+  it("trusts the Fate adapter for its feed", () => withAllowlist(async () => {
+    expect(await getOracleVerdict(chain, 11155111, ADAPTER)).toEqual({ trusted: true, reason: "known-factory" });
+  }));
+
+  it("does not list an oracle whose priceFeed() reverts or is not the adapter", () => withAllowlist(async () => {
+    const claimant: Address = "0x00000000000000000000000000000000000000bb";
+    expect(await getOracleVerdict(stubClient({}, {}, reverted), 11155111, claimant)).toEqual({ trusted: false, reason: "not-listed" });
+    expect(await getOracleVerdict(stubClient({ [claimant]: ETH_USD_FEED }, { [ETH_USD_FEED.toLowerCase()]: ADAPTER }), 11155111, claimant))
+      .toEqual({ trusted: false, reason: "not-listed" });
+  }));
+
+  it("reports an RPC failure as unavailable, not as unlisted", () => withAllowlist(async () => {
+    expect(await getOracleVerdict(stubClient({}, {}, rateLimited), 11155111, ADAPTER)).toEqual({ trusted: false, reason: "unavailable" });
+  }));
+
+  it("makes checkPoolOracle throw on an RPC failure so a recheck keeps the checked result", () => withAllowlist(async () => {
+    await expect(checkPoolOracle(stubClient({}, {}, rateLimited), 11155111, POOL, ADAPTER)).rejects.toThrow();
+    expect(await checkPoolOracle(stubClient({}, {}, reverted), 11155111, POOL, ADAPTER)).toEqual({ listed: false, name: UNKNOWN_PRICE_SOURCE, feed: null });
+  }));
+});
+
+describe("recheckInterval", () => {
+  it("rechecks an Unknown price source however long it stays Unknown", () => {
+    expect(recheckInterval({ oracle: ADAPTER, name: UNKNOWN_PRICE_SOURCE })).toBe(15_000);
+  });
+
+  it("stops once the price source is named or the pool is not listed", () => {
+    expect(recheckInterval({ oracle: ADAPTER, name: "ETH / USD" })).toBe(false);
+    expect(recheckInterval({ oracle: ADAPTER, name: CUSTOM_ORACLE })).toBe(false);
+    expect(recheckInterval(null)).toBe(false);
+    expect(recheckInterval(undefined)).toBe(false);
+  });
+});
+
+describe("keepCheckedSource", () => {
+  const named = { oracle: ADAPTER, name: "ETH / USD" };
+  const unknown = { oracle: ADAPTER, name: UNKNOWN_PRICE_SOURCE };
+
+  it("keeps a checked name when a recheck cannot reach the price source", () => {
+    expect(keepCheckedSource(named, unknown)).toBe(named);
+  });
+
+  it("closes a listed pool when a recheck says it is not listed", () => {
+    expect(keepCheckedSource(named, null)).toBeNull();
+    expect(keepCheckedSource(unknown, null)).toBeNull();
+  });
+
+  it("takes the new result when the oracle changed or the lookup worked", () => {
+    const other = { oracle: OTHER, name: UNKNOWN_PRICE_SOURCE };
+    expect(keepCheckedSource(named, other)).toBe(other);
+    expect(keepCheckedSource(unknown, named)).toBe(named);
+    expect(keepCheckedSource(undefined, unknown)).toBe(unknown);
+    expect(keepCheckedSource(undefined, null)).toBeNull();
+  });
+});
+
 describe("getPriceSource", () => {
   it("names the Fate adapter of a listed Chainlink feed", async () => {
     expect(await getPriceSource(chain, 11155111, ADAPTER)).toEqual({ name: "ETH / USD", feed: ETH_USD_FEED });
   });
 
   it("calls an oracle custom when it only claims a listed feed", async () => {
-    const spoof = stubClient({ [OTHER]: ETH_USD_FEED }, { [ETH_USD_FEED.toLowerCase()]: ADAPTER });
-    expect(await getPriceSource(spoof, 11155111, OTHER)).toEqual({ name: CUSTOM_ORACLE, feed: null });
+    const claimant = stubClient({ [OTHER]: ETH_USD_FEED }, { [ETH_USD_FEED.toLowerCase()]: ADAPTER });
+    expect(await getPriceSource(claimant, 11155111, OTHER)).toEqual({ name: CUSTOM_ORACLE, feed: null });
   });
 
-  it("calls a Fate adapter on a fake feed custom", async () => {
-    const fakeFeed: Address = "0x00000000000000000000000000000000000000cc";
-    const client = stubClient({ [OTHER]: fakeFeed }, { [fakeFeed]: OTHER });
+  it("calls a Fate adapter on an unlisted feed custom", async () => {
+    const unlistedFeed: Address = "0x00000000000000000000000000000000000000cc";
+    const client = stubClient({ [OTHER]: unlistedFeed }, { [unlistedFeed]: OTHER });
     expect(await getPriceSource(client, 11155111, OTHER)).toEqual({ name: CUSTOM_ORACLE, feed: null });
   });
 
@@ -160,8 +229,8 @@ describe("getPriceSource with viem's error mapping", () => {
     expect(await getPriceSource(node, 11155111, ADAPTER)).toEqual({ name: "ETH / USD", feed: ETH_USD_FEED });
   });
 
-  it("calls empty, short or reverted priceFeed() data custom", async () => {
-    const answers = [() => "0x", () => "0x1234", rpcError(3, "execution reverted", "0x"), rpcError(-32000, "execution reverted")];
+  it("calls empty, short, reverted or out of gas priceFeed() calls custom", async () => {
+    const answers = [() => "0x", () => "0x1234", rpcError(3, "execution reverted", "0x"), rpcError(-32000, "execution reverted"), rpcError(-32000, "out of gas")];
     for (const answer of answers) expect((await getPriceSource(nodeClient(answer), 11155111, OTHER)).name).toBe(CUSTOM_ORACLE);
   });
 
@@ -172,7 +241,7 @@ describe("getPriceSource with viem's error mapping", () => {
       return call.to.toLowerCase() === MULTICALL3 ? aggregate3([{ success: true, returnData: encodeAddress(ADAPTER) }]) : encodeAddress(ETH_USD_FEED);
     }, true);
     expect((await getPriceSource(node, 11155111, ADAPTER)).name).toBe("ETH / USD");
-    expect(calls.find((call) => call.to.toLowerCase() === ADAPTER.toLowerCase())?.gas).toBeDefined();
+    expect(BigInt(calls.find((call) => call.to.toLowerCase() === ADAPTER.toLowerCase())?.gas ?? 0)).toBe(BigInt(100_000));
   });
 
   it("says Unknown for RPC errors that readContract files as reverts", async () => {
