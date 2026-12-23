@@ -625,6 +625,9 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
     return true;
   }, [stale, pricesReadAt, refreshPrices]);
 
+  const latestPricing = useRef({ pricesTooOld, quoteSell });
+  useEffect(() => { latestPricing.current = { pricesTooOld, quoteSell }; });
+
   const pricesNotReady = useCallback(() => {
     if (!pricesTooOld()) return false;
     if (stale) toast.error(STALE_MESSAGE);
@@ -803,7 +806,7 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
         return;
       }
 
-      const minOut = applySlippage(quote.quote.amountOut);
+      let minOut = applySlippage(quote.quote.amountOut);
       setPendingTransactionType('sell');
 
       let walletToastId: string | number;
@@ -827,6 +830,15 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
           { owner: address, spender: nativeHelper, value: amountWei, nonce, deadline },
         ));
         const { v, r, s } = splitPermitSignature(signature);
+
+        const signedQuote = latestPricing.current.pricesTooOld() ? null : latestPricing.current.quoteSell(amountWei);
+        if (!signedQuote?.ok) {
+          setPendingTransactionType(null);
+          toast.info(OLD_PRICES_MESSAGE, { id: walletToastId });
+          pendingTransactionToastIdRef.current = null;
+          return;
+        }
+        minOut = applySlippage(signedQuote.quote.amountOut);
 
         toast.loading('Confirm transaction in your wallet...', { id: walletToastId });
         await writeContractAsync({
@@ -901,8 +913,9 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
     setBuyAmount(formatNumberDown(Number(formatUnits(spendable, baseDecimals)), 4));
   };
 
-  // isConfirmed stays true for the last hash, so the ref makes sure each transaction is handled once.
+  // Receipt flags stay set for the last hash, so refs handle each hash once. A failed receipt read can still confirm later.
   const handledHashRef = useRef<string | undefined>(undefined);
+  const failedHashRef = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (isConfirmed && !isTransactionPending && hash && handledHashRef.current !== hash) {
       handledHashRef.current = hash;
@@ -955,8 +968,8 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
 
   // Handle on-chain transaction failure (reverted tx)
   useEffect(() => {
-    if (isReceiptError && hash && handledHashRef.current !== hash) {
-      handledHashRef.current = hash;
+    if (isReceiptError && hash && handledHashRef.current !== hash && failedHashRef.current !== hash) {
+      failedHashRef.current = hash;
       if (txTimeoutRef.current) clearTimeout(txTimeoutRef.current);
 
       const currentToastId = pendingTransactionToastIdRef.current;
