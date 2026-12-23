@@ -357,6 +357,7 @@ const STALE_LABEL = 'Waiting for fresh prices';
 // Prices are polled every 15 seconds while the tab is visible.
 const MAX_QUOTE_AGE_MS = 45_000;
 const OLD_PRICES_MESSAGE = 'Refreshing prices. Try again in a moment.';
+const MOVED_BELOW_MINIMUM_MESSAGE = 'The price moved below your minimum while you signed. Sell again for a new quote.';
 
 const SELL_QUOTE_MESSAGES: Record<SellQuoteFailure, string> = {
   'amount-below-fees': 'Too small to sell: fees round up to more than it is worth.',
@@ -744,6 +745,7 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
     // The helper wraps and approves inside the buy, so only the wrapped path needs an allowance.
     const currentAllowance = allowance || BigInt(0);
     if (!useNative && currentAllowance < amountWei) {
+      if (pricesNotReady()) return;
       const approvalToast = toast.loading("Approving tokens...");
       pendingTransactionToastIdRef.current = approvalToast;
       setPendingApproval({ amount: buyAmount, type: 'buy' });
@@ -806,7 +808,7 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
         return;
       }
 
-      let minOut = applySlippage(quote.quote.amountOut);
+      const minOut = applySlippage(quote.quote.amountOut);
       setPendingTransactionType('sell');
 
       let walletToastId: string | number;
@@ -832,13 +834,12 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
         const { v, r, s } = splitPermitSignature(signature);
 
         const signedQuote = latestPricing.current.pricesTooOld() ? null : latestPricing.current.quoteSell(amountWei);
-        if (!signedQuote?.ok) {
+        if (!signedQuote?.ok || signedQuote.quote.amountOut < minOut) {
           setPendingTransactionType(null);
-          toast.info(OLD_PRICES_MESSAGE, { id: walletToastId });
+          toast.info(!signedQuote ? OLD_PRICES_MESSAGE : !signedQuote.ok ? SELL_QUOTE_MESSAGES[signedQuote.reason] : MOVED_BELOW_MINIMUM_MESSAGE, { id: walletToastId });
           pendingTransactionToastIdRef.current = null;
           return;
         }
-        minOut = applySlippage(signedQuote.quote.amountOut);
 
         toast.loading('Confirm transaction in your wallet...', { id: walletToastId });
         await writeContractAsync({
@@ -913,12 +914,16 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
     setBuyAmount(formatNumberDown(Number(formatUnits(spendable, baseDecimals)), 4));
   };
 
-  // Receipt flags stay set for the last hash, so refs handle each hash once. A failed receipt read can still confirm later.
+  // Receipt flags stay set for the last hash, so refs handle each hash once. A receipt that failed to load and confirms later only refreshes the reads.
   const handledHashRef = useRef<string | undefined>(undefined);
   const failedHashRef = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (isConfirmed && !isTransactionPending && hash && handledHashRef.current !== hash) {
       handledHashRef.current = hash;
+      if (failedHashRef.current === hash) {
+        queryClient.invalidateQueries({ predicate: isPageRead });
+        return;
+      }
       // Clear stuck-transaction timeout on any confirmation
       if (txTimeoutRef.current) clearTimeout(txTimeoutRef.current);
 

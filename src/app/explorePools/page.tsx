@@ -410,7 +410,7 @@ function ExploreFatePoolsClient() {
       const cachedPools = await getAllPools();
       const filteredPools = cachedPools.filter(p => p.chainId === chainId);
       // Cached pools go through the same listing policy as live ones.
-      const cacheClient = createPublicClient({ chain: chainConfig.chain, transport: getTransport(chainId) });
+      const cacheClient = createPublicClient({ chain: chainConfig.chain, transport: getTransport(chainId), ccipRead: false });
 
       const convertedPools: Pool[] = [];
       if (filteredPools.length > 0) {

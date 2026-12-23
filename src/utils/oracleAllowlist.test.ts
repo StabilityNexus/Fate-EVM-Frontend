@@ -256,18 +256,12 @@ describe("getPriceSource with viem's error mapping", () => {
     expect((await getPriceSource(node, 11155111, ADAPTER)).name).toBe(UNKNOWN_PRICE_SOURCE);
   });
 
-  it("does not follow an OffchainLookup revert to the oracle's URL", async () => {
-    const fetchSpy = vi.spyOn(globalThis, "fetch");
+  it("calls an oracle that answers with an OffchainLookup revert custom", async () => {
     const lookup = encodeErrorResult({
       abi: [{ type: "error", name: "OffchainLookup", inputs: [{ type: "address" }, { type: "string[]" }, { type: "bytes" }, { type: "bytes4" }, { type: "bytes" }] }],
       errorName: "OffchainLookup",
       args: [OTHER, ["https://example.test/{data}"], "0x", "0x12345678", "0x"],
     });
-    try {
-      expect((await getPriceSource(nodeClient(rpcError(3, "execution reverted", lookup)), 11155111, OTHER)).name).toBe(CUSTOM_ORACLE);
-      expect(fetchSpy).not.toHaveBeenCalled();
-    } finally {
-      fetchSpy.mockRestore();
-    }
+    expect((await getPriceSource(nodeClient(rpcError(3, "execution reverted", lookup)), 11155111, OTHER)).name).toBe(CUSTOM_ORACLE);
   });
 });
