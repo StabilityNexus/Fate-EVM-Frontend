@@ -7,14 +7,12 @@ import { PredictionPoolFactoryABI } from "@/utils/abi/PredictionPoolFactory";
 import { PredictionPoolABI } from "@/utils/abi/PredictionPool";
 import { CoinABI } from "@/utils/abi/Coin";
 import { ERC20ABI } from "@/utils/abi/ERC20";
-import { ChainlinkOracleABI } from "@/utils/abi/ChainlinkOracle";
 import { toast } from "sonner";
 import { useRouter } from "next/navigation";
 import { formatUnits, isAddress, createPublicClient } from "viem";
 import type { Address, PublicClient } from "viem";
 import { FatePoolFactories } from "@/utils/addresses";
-import { getOracleVerdict, isPoolDenied } from "@/utils/oracleAllowlist";
-import { getPriceFeedName } from "@/utils/supportedChainFeed";
+import { getOracleVerdict, getPriceSource, isNamedFeed, isPoolDenied, UNKNOWN_PRICE_SOURCE } from "@/utils/oracleAllowlist";
 import { getChainConfig } from "@/utils/chainConfig";
 import { getTransport, getScanTransport } from "@/utils/rpcTransport";
 import { scanLogsChunked, getAbiEvent } from "@/lib/scanLogs";
@@ -249,7 +247,8 @@ function ExploreFatePoolsClient() {
         const publicClient = createPublicClient({
           chain: chainConfig.chain,
           transport: getTransport(chainId),
-          batch: { multicall: true }
+          batch: { multicall: true },
+          ccipRead: false, // an oracle must not make the browser fetch its URL
         });
         
         const headBlock = await publicClient.getBlockNumber();
@@ -303,37 +302,7 @@ function ExploreFatePoolsClient() {
               return null;
             }
 
-            // Get the underlying pricefeed address from the ChainlinkOracle contract
-            // The factory creates a wrapper oracle that references the actual Chainlink pricefeed
-            // We need to fetch the underlying pricefeed address to show users what they actually selected
-            let underlyingPriceFeedAddress = oracleAddress as Address;
-            if (oracleAddress && oracleAddress !== "0x0000000000000000000000000000000000000000") {
-              try {
-                const priceFeedAddress = await publicClient.readContract({
-                  address: oracleAddress as Address,
-                  abi: ChainlinkOracleABI,
-                  functionName: "priceFeed"
-                });
-                underlyingPriceFeedAddress = priceFeedAddress as Address;
-                logger.debug(`Pool ${addr}: Oracle ${oracleAddress} -> Underlying Pricefeed ${underlyingPriceFeedAddress}`, {
-                  poolAddress: addr,
-                  oracleAddress,
-                  underlyingPriceFeedAddress
-                });
-              } catch (oracleError) {
-                logger.warn(`Failed to get underlying pricefeed from oracle ${oracleAddress}:`, {
-                  oracleAddress,
-                  error: oracleError
-                });
-                // Fallback to oracle address if we can't get the underlying pricefeed
-                logger.debug(`Pool ${addr}: Using oracle address as fallback: ${oracleAddress}`, {
-                  poolAddress: addr,
-                  oracleAddress
-                });
-              }
-            } else {
-              logger.debug(`Pool ${addr}: No oracle address found, using fallback`);
-            }
+            const priceSource = await getPriceSource(publicClient as PublicClient, chainId, oracleAddress as Address);
             // Base-token decimals/symbol (shared by both coins), for the TVL column.
             const baseTokenAddr = baseToken as Address;
             const hasBaseToken = isAddress(baseTokenAddr) && baseTokenAddr !== "0x0000000000000000000000000000000000000000";
@@ -368,7 +337,7 @@ function ExploreFatePoolsClient() {
               baseDecimals,
               headBlock
             ).catch(() => undefined);
-            const pool: Pool = { id: addr, name: name as string, volumeRecent, baseToken: baseToken as Address, priceFeedAddress: underlyingPriceFeedAddress, oracleAddress: oracleAddress as Address, creator: vaultCreator as Address, bullPercentage: bullPercentage, bearPercentage: bearPercentage, bullToken: bull, bearToken: bear, chainId, chainName: chainConfig.name, vaultFee: Number(mintFee) / (DENOMINATOR / 100), vaultCreatorFee: Number(creatorFee) / (DENOMINATOR / 100), treasuryFee: Number(treasuryFee) / (DENOMINATOR / 100), mintFee: Number(mintFee) / (DENOMINATOR / 100), burnFee: Number(burnFee) / (DENOMINATOR / 100), previous_price: BigInt(0), baseDecimals, baseSymbol, tvl };
+            const pool: Pool = { id: addr, name: name as string, volumeRecent, baseToken: baseToken as Address, priceFeedAddress: priceSource.feed ?? (oracleAddress as Address), priceFeedName: priceSource.name, oracleAddress: oracleAddress as Address, creator: vaultCreator as Address, bullPercentage: bullPercentage, bearPercentage: bearPercentage, bullToken: bull, bearToken: bear, chainId, chainName: chainConfig.name, vaultFee: Number(mintFee) / (DENOMINATOR / 100), vaultCreatorFee: Number(creatorFee) / (DENOMINATOR / 100), treasuryFee: Number(treasuryFee) / (DENOMINATOR / 100), mintFee: Number(mintFee) / (DENOMINATOR / 100), burnFee: Number(burnFee) / (DENOMINATOR / 100), previous_price: BigInt(0), baseDecimals, baseSymbol, tvl };
             return pool;
           });
           const successfulPools = (await Promise.all(batchPromises)).filter((pool): pool is Pool => pool !== null);
@@ -441,7 +410,7 @@ function ExploreFatePoolsClient() {
       const cachedPools = await getAllPools();
       const filteredPools = cachedPools.filter(p => p.chainId === chainId);
       // Cached pools go through the same listing policy as live ones.
-      const cacheClient = createPublicClient({ chain: chainConfig.chain, transport: getTransport(chainId) });
+      const cacheClient = createPublicClient({ chain: chainConfig.chain, transport: getTransport(chainId), ccipRead: false });
 
       const convertedPools: Pool[] = [];
       if (filteredPools.length > 0) {
@@ -488,7 +457,8 @@ function ExploreFatePoolsClient() {
                   id: poolDetails.id as Address,
                   name: poolDetails.name,
                   baseToken: poolDetails.assetAddress as Address,
-                  priceFeedAddress: (poolDetails.priceFeedAddress ?? poolDetails.oracleAddress) as Address,
+                  priceFeedAddress: poolDetails.oracleAddress as Address,
+                  priceFeedName: UNKNOWN_PRICE_SOURCE, // the live read just failed and the cache may predate the feed check
                   oracleAddress: poolDetails.oracleAddress as Address,
                   creator: poolDetails.vaultCreator as Address,
                   chainId: poolDetails.chainId,
@@ -613,7 +583,7 @@ function ExploreFatePoolsClient() {
       }
 
       // Always process fetched pools from all chains
-      const uniquePools = allPools.filter((pool, index, self) => index === self.findIndex(p => p.id === pool.id));
+      const uniquePools = allPools.filter((pool, index, self) => index === self.findIndex(p => p.chainId === pool.chainId && p.id.toLowerCase() === pool.id.toLowerCase()));
       setPools(uniquePools);
       
       const chainCount = chainsToFetch.length;
@@ -728,7 +698,7 @@ function ExploreFatePoolsClient() {
     [pools]
   );
   const priceFeedOptions = useMemo((): string[] =>
-    [...new Set(pools.map(p => getPriceFeedName(p.priceFeedAddress, p.chainId)).filter(name => name !== "Unknown"))].toSorted(),
+    [...new Set(pools.map(p => p.priceFeedName).filter(isNamedFeed))].toSorted(),
     [pools]
   );
 
@@ -736,7 +706,7 @@ function ExploreFatePoolsClient() {
     (): Pool[] =>
       pools.filter((pool: Pool) => {
         const searchLower = debouncedSearchQuery.toLowerCase();
-        const priceFeedName = getPriceFeedName(pool.priceFeedAddress, pool.chainId);
+        const priceFeedName = pool.priceFeedName;
         const matchesSearch = (
           pool.name.toLowerCase().includes(searchLower) ||
           pool.bullToken.symbol.toLowerCase().includes(searchLower) ||
