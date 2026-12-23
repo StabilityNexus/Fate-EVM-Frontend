@@ -37,15 +37,15 @@ import { CoinABI } from "@/utils/abi/Coin";
 import { FatePoolFactories, FactoryDeploymentBlocks } from "@/utils/addresses";
 import { getChainConfig } from "@/utils/chainConfig";
 import { getTransport, getScanTransport } from "@/utils/rpcTransport";
+import { poolHref } from "@/utils/poolRoute";
 import { scanLogsChunked, getAbiEvent, mapWithConcurrency } from "@/lib/scanLogs";
 import { readScanWatermark, writeScanWatermark } from "@/lib/scanWatermark";
 import { logger } from "@/lib/logger";
-import { getPriceFeedName } from "@/utils/supportedChainFeed";
+import { getPriceSource, UNKNOWN_PRICE_SOURCE } from "@/utils/oracleAllowlist";
 import { TradeHistoryCard } from "@/components/Portfolio/TradeHistoryCard";
 import { PredictionPoolFactoryABI } from "@/utils/abi/PredictionPoolFactory";
-import { ChainlinkOracleABI } from "@/utils/abi/ChainlinkOracle";
 import { ERC20ABI } from "@/utils/abi/ERC20";
-import { createPublicClient } from "viem";
+import { createPublicClient, type PublicClient } from "viem";
 import { toast } from "sonner";
 
 // Helper function to get chain name
@@ -863,7 +863,7 @@ const HistoricalInvestmentsTable: React.FC<{
             <div
               key={pool.id}
               className="group relative overflow-hidden border border-neutral-200 dark:border-neutral-600 rounded-lg p-4 dark:bg-gradient-to-r dark:from-neutral-700/20 dark:to-neutral-800/20 backdrop-blur-sm cursor-pointer transition-all duration-300 hover:shadow-lg hover:border-yellow-300/50 dark:hover:border-yellow-500/30 hover:scale-[1.01]"
-              onClick={() => window.open(`/pool?id=${pool.id}`, '_blank')}
+              onClick={() => window.open(poolHref(pool.id, pool.chainId), '_blank', 'noopener,noreferrer')}
             >
               {/* Animated background gradient */}
               <div className="absolute inset-0 bg-gradient-to-r from-transparent via-yellow-500/5 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-500" />
@@ -1056,7 +1056,7 @@ const PositionCard = ({ pool }: { pool: PoolData }) => {
     <div
       className="group relative overflow-hidden border border-black dark:border-neutral-600/60 rounded-xl p-5 dark:bg-gradient-to-br dark:from-neutral-700/40 dark:to-neutral-800/40 backdrop-blur-sm cursor-pointer transition-all duration-300 hover:shadow-xl hover:border-yellow-300/50 dark:hover:border-yellow-500/30"
       onClick={() => {
-        router.push(`/pool?id=${pool.id}`)
+        router.push(poolHref(pool.id, pool.chainId))
       }}
     >
       {/* Animated background gradient */}
@@ -1479,17 +1479,17 @@ const EnhancedPoolDataLoader = ({
   // Wave 1: everything readable straight from the pool address (basics + fees).
   const { data: poolStaticData, status: poolStaticStatus, fetchStatus: poolStaticFetchStatus } = useReadContracts({
     contracts: poolAddress ? [
-      { address: poolAddress as Address, abi: PredictionPoolABI, functionName: 'poolName' },
-      { address: poolAddress as Address, abi: PredictionPoolABI, functionName: 'baseToken' },
-      { address: poolAddress as Address, abi: PredictionPoolABI, functionName: 'bullCoin' },
-      { address: poolAddress as Address, abi: PredictionPoolABI, functionName: 'bearCoin' },
-      { address: poolAddress as Address, abi: PredictionPoolABI, functionName: 'oracle' },
-      { address: poolAddress as Address, abi: PredictionPoolABI, functionName: 'getCurrentPrice' },
-      { address: poolAddress as Address, abi: PredictionPoolABI, functionName: 'previousPrice' },
-      { address: poolAddress as Address, abi: PredictionPoolABI, functionName: 'mintFee' },
-      { address: poolAddress as Address, abi: PredictionPoolABI, functionName: 'burnFee' },
-      { address: poolAddress as Address, abi: PredictionPoolABI, functionName: 'creatorFee' },
-      { address: poolAddress as Address, abi: PredictionPoolABI, functionName: 'devFee' },
+      { chainId, address: poolAddress as Address, abi: PredictionPoolABI, functionName: 'poolName' },
+      { chainId, address: poolAddress as Address, abi: PredictionPoolABI, functionName: 'baseToken' },
+      { chainId, address: poolAddress as Address, abi: PredictionPoolABI, functionName: 'bullCoin' },
+      { chainId, address: poolAddress as Address, abi: PredictionPoolABI, functionName: 'bearCoin' },
+      { chainId, address: poolAddress as Address, abi: PredictionPoolABI, functionName: 'oracle' },
+      { chainId, address: poolAddress as Address, abi: PredictionPoolABI, functionName: 'getCurrentPrice' },
+      { chainId, address: poolAddress as Address, abi: PredictionPoolABI, functionName: 'previousPrice' },
+      { chainId, address: poolAddress as Address, abi: PredictionPoolABI, functionName: 'mintFee' },
+      { chainId, address: poolAddress as Address, abi: PredictionPoolABI, functionName: 'burnFee' },
+      { chainId, address: poolAddress as Address, abi: PredictionPoolABI, functionName: 'creatorFee' },
+      { chainId, address: poolAddress as Address, abi: PredictionPoolABI, functionName: 'devFee' },
     ] : [],
     query: {
       enabled: !!poolAddress,
@@ -1508,22 +1508,21 @@ const EnhancedPoolDataLoader = ({
   const hasWave2Inputs = !!(baseToken && bullTokenAddress && bearTokenAddress && userAddress);
   const { data: poolDynamicData, fetchStatus: poolDynamicFetchStatus, status: poolDynamicStatus } = useReadContracts({
     contracts: hasWave2Inputs ? [
-      { address: bullTokenAddress, abi: CoinABI, functionName: 'name' },
-      { address: bullTokenAddress, abi: CoinABI, functionName: 'symbol' },
-      { address: bullTokenAddress, abi: CoinABI, functionName: 'totalSupply' },
-      { address: bullTokenAddress, abi: CoinABI, functionName: 'vaultCreator' },
-      { address: bearTokenAddress, abi: CoinABI, functionName: 'name' },
-      { address: bearTokenAddress, abi: CoinABI, functionName: 'symbol' },
-      { address: bearTokenAddress, abi: CoinABI, functionName: 'totalSupply' },
-      { address: baseToken, abi: ERC20ABI, functionName: 'balanceOf', args: [bullTokenAddress] },
-      { address: baseToken, abi: ERC20ABI, functionName: 'balanceOf', args: [bearTokenAddress] },
-      { address: baseToken, abi: ERC20ABI, functionName: 'symbol' },
-      { address: baseToken, abi: ERC20ABI, functionName: 'decimals' },
-      { address: baseToken, abi: ERC20ABI, functionName: 'name' },
-      { address: bullTokenAddress, abi: CoinABI, functionName: 'balanceOf', args: [userAddress as Address] },
-      { address: bearTokenAddress, abi: CoinABI, functionName: 'balanceOf', args: [userAddress as Address] },
-      { address: baseToken, abi: ERC20ABI, functionName: 'balanceOf', args: [userAddress as Address] },
-      { address: (oracleAddress && oracleAddress !== "0x0000000000000000000000000000000000000000") ? oracleAddress : baseToken, abi: ChainlinkOracleABI, functionName: 'priceFeed' },
+      { chainId, address: bullTokenAddress, abi: CoinABI, functionName: 'name' },
+      { chainId, address: bullTokenAddress, abi: CoinABI, functionName: 'symbol' },
+      { chainId, address: bullTokenAddress, abi: CoinABI, functionName: 'totalSupply' },
+      { chainId, address: bullTokenAddress, abi: CoinABI, functionName: 'vaultCreator' },
+      { chainId, address: bearTokenAddress, abi: CoinABI, functionName: 'name' },
+      { chainId, address: bearTokenAddress, abi: CoinABI, functionName: 'symbol' },
+      { chainId, address: bearTokenAddress, abi: CoinABI, functionName: 'totalSupply' },
+      { chainId, address: baseToken, abi: ERC20ABI, functionName: 'balanceOf', args: [bullTokenAddress] },
+      { chainId, address: baseToken, abi: ERC20ABI, functionName: 'balanceOf', args: [bearTokenAddress] },
+      { chainId, address: baseToken, abi: ERC20ABI, functionName: 'symbol' },
+      { chainId, address: baseToken, abi: ERC20ABI, functionName: 'decimals' },
+      { chainId, address: baseToken, abi: ERC20ABI, functionName: 'name' },
+      { chainId, address: bullTokenAddress, abi: CoinABI, functionName: 'balanceOf', args: [userAddress as Address] },
+      { chainId, address: bearTokenAddress, abi: CoinABI, functionName: 'balanceOf', args: [userAddress as Address] },
+      { chainId, address: baseToken, abi: ERC20ABI, functionName: 'balanceOf', args: [userAddress as Address] },
     ] : [],
     query: {
       enabled: hasWave2Inputs,
@@ -1579,9 +1578,13 @@ const EnhancedPoolDataLoader = ({
         bearReserve,
       });
 
-      const underlyingOracleAddress = poolDynamicData?.[15]?.result as string;
-      const finalOracleAddress = underlyingOracleAddress || oracleAddress;
-      const priceFeedName = getPriceFeedName(finalOracleAddress, chainId);
+      // The oracle's own priceFeed() is not proof, so only the Fate adapter of a listed feed gets a name.
+      const sourceChain = getChainConfig(chainId)?.chain;
+      const priceSource = sourceChain
+        ? await getPriceSource(createPublicClient({ chain: sourceChain, transport: getTransport(chainId), batch: { multicall: true }, ccipRead: false }) as PublicClient, chainId, oracleAddress)
+        : { name: UNKNOWN_PRICE_SOURCE, feed: null };
+      const priceFeedName = priceSource.name;
+      const underlyingOracleAddress = priceSource.feed ?? undefined;
 
       // symbol() only: the feed name is a display label, not the base token's identity.
       const baseTokenSymbol = rawSymbol || 'UNKNOWN';
@@ -2040,7 +2043,7 @@ export default function PortfolioPage() {
             bearReserve: poolDetails ? Number(poolDetails.bearReserve) : 0,
             bullSupply: poolDetails ? Number(poolDetails.bullToken.totalSupply) : 0,
             bearSupply: poolDetails ? Number(poolDetails.bearToken.totalSupply) : 0,
-            chainId: pos.chainId, priceFeed: poolDetails?.priceFeedAddress || 'Cached',
+            chainId: pos.chainId, priceFeed: UNKNOWN_PRICE_SOURCE, // a cached name may predate the feed check
             baseToken: poolDetails?.assetAddress || '',
             baseTokenSymbol: pos.baseTokenSymbol || poolDetails?.baseTokenSymbol || 'UNKNOWN',
             baseTokenName: poolDetails?.baseTokenName || 'Unknown Token',
